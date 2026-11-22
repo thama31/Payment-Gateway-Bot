@@ -25,6 +25,18 @@ if (!TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is required");
 if (!ADMIN_ID) throw new Error("TELEGRAM_ADMIN_ID is required");
 if (!CHANNEL_ID) throw new Error("TELEGRAM_CHANNEL_ID is required");
 
+// Invite link of the preview channel (shown as the "Preview" button on /start).
+// Optional: when unset or not a valid t.me URL the button is simply hidden.
+const PREVIEW_INVITE_LINK: string | null = (() => {
+  const raw = process.env["PREVIEW_INVITE_LINK"]?.trim();
+  if (!raw) return null;
+  if (!/^https:\/\/(t|telegram)\.me\/\S+$/.test(raw)) {
+    logger.warn("PREVIEW_INVITE_LINK is not a valid t.me URL; Preview button disabled");
+    return null;
+  }
+  return raw;
+})();
+
 const channelIdParsed: number | string = /^-?\d+$/.test(CHANNEL_ID)
   ? Number(CHANNEL_ID)
   : CHANNEL_ID;
@@ -371,9 +383,12 @@ bot.command("start", async (ctx) => {
     }
   }
 
-  // First screen: only two choices. Preview opens the preview channel link
-  const startKb = new InlineKeyboard()
-    .text(`?? ${toBoldUnicode("Join")}`, "start:join");
+  // First screen: Preview (URL button, from PREVIEW_INVITE_LINK) + Join (callback)
+  const startKb = new InlineKeyboard();
+  if (PREVIEW_INVITE_LINK) {
+    startKb.url(`👀 ${toBoldUnicode("Preview")}`, PREVIEW_INVITE_LINK);
+  }
+  startKb.text(`🔑 ${toBoldUnicode("Join")}`, "start:join");
 
   await ctx.reply("🥳 <b>Welcome to Unlimited Fun!</b>", {
     parse_mode: "HTML",
