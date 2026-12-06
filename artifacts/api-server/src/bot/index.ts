@@ -1,4 +1,4 @@
-import { Bot, InlineKeyboard, InputFile, type Context, session, type SessionFlavor, type StorageAdapter } from "grammy";
+import { Bot, webhookCallback, InlineKeyboard, InputFile, type Context, session, type SessionFlavor, type StorageAdapter } from "grammy";
 import path from "node:path";
 import fs from "node:fs";
 import { db, pool, usersTable, subscriptionsTable, paymentProofsTable } from "@workspace/db";
@@ -1363,13 +1363,4 @@ bot.catch((err) => {
   logger.error({ err: e }, "Bot error");
 });
 
-export function startBot() {
-  bot.start({
-    allowed_updates: ["message", "callback_query"],
-    onStart: (info) => logger.info({ username: info.username }, "Telegram bot started"),
-  }).catch((err) => logger.error({ err }, "Bot failed to start"));
-
-  setInterval(() => {
-    runExpiryCheck().catch((err) => logger.error({ err }, "Expiry check failed"));
-  }, 60 * 60 * 1000);
-}
+export function getBotWebhookMiddleware() { return webhookCallback(bot, "express"); } export async function startBot() { const u = process.env["WEBHOOK_URL"]; runExpiryCheck().catch((e) => logger.error({ err: e }, "Initial expiry check failed")); setInterval(() => { runExpiryCheck().catch((e) => logger.error({ err: e }, "Expiry check failed")); }, 3600000); if (u) { bot.api.setWebhook(u, { allowed_updates: ["message", "callback_query"], secret_token: process.env["TELEGRAM_WEBHOOK_SECRET"] }).then(() => logger.info({ webhookUrl: u }, "Telegram bot webhook registered")).catch((err) => logger.error({ err }, "Failed to set webhook")); } else { bot.start({ allowed_updates: ["message", "callback_query"], onStart: (i) => logger.info({ username: i.username }, "Telegram bot started (polling)") }).catch((e) => logger.error({ err: e }, "Bot failed to start")); } }

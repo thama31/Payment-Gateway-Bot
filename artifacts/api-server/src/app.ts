@@ -4,6 +4,7 @@ import pinoHttp from "pino-http";
 import router from "./routes";
 import payRouter from "./routes/pay";
 import { logger } from "./lib/logger";
+import { getBotWebhookMiddleware } from "./bot";
 
 const app: Express = express();
 
@@ -72,4 +73,4 @@ app.get("/healthz", (_req, res) => {
   res.json({ status: "ok" });
 });
 
-export default app;
+app.post("/telegram-webhook", (req, res, next) => { const s = process.env["TELEGRAM_WEBHOOK_SECRET"]; if (s && req.headers["x-telegram-bot-api-secret-token"] !== s) { res.status(401).json({ error: "Unauthorized" }); return; } return getBotWebhookMiddleware()(req, res, next); }); export default app;
