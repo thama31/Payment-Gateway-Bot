@@ -106,7 +106,12 @@ async function grantSubscriptionAccess(
     ? new Date(startedAt.getTime() + plan.durationDays * 24 * 60 * 60 * 1000)
     : null;
 
-  await db.insert(subscriptionsTable).values({
+    try {
+    await bot.api.unbanChatMember(channelIdParsed, Number(userId));
+  } catch {
+    // Abaikan jika user tidak sedang di-ban atau bot kurang izin
+  }
+await db.insert(subscriptionsTable).values({
     telegramId,
     planId: plan.id,
     region: plan.region,
@@ -330,6 +335,7 @@ function mainMenuText(lang: Lang, region: Region): string {
 function mainMenuKeyboard(lang: Lang): InlineKeyboard {
   return new InlineKeyboard()
     .text(t(lang, "btn_join"), "menu:plans").row()
+    .text(t(lang, "btn_status"), "menu:status").row()
     .text(t(lang, "btn_questions"), "menu:questions").row()
     .text(t(lang, "btn_language"), "menu:language");
 }
@@ -668,6 +674,7 @@ bot.callbackQuery("menu:status", async (ctx) => {
   const lang = await getLang(ctx);
   await ctx.answerCallbackQuery();
   if (!ctx.from) return;
+  const now = new Date();
   const subs = await db
     .select()
     .from(subscriptionsTable)
@@ -682,30 +689,56 @@ bot.callbackQuery("menu:status", async (ctx) => {
   const sub = subs[0]!;
   const plan = findPlanById(sub.planId);
   const planName = plan ? planLabel(lang, plan.key) : sub.planId;
-  if (!sub.expiresAt) {
-    await ctx.editMessageText(
-      t(lang, "status_permanent", {
-        plan: planName,
-        started: sub.startedAt.toISOString().slice(0, 10),
-      }),
-      { parse_mode: "HTML", reply_markup: back }
-    );
-    return;
-  }
-  if (sub.expiresAt < new Date()) {
+  if (sub.expiresAt && sub.expiresAt <= now) {
     await ctx.editMessageText(t(lang, "status_expired"), { parse_mode: "HTML", reply_markup: back });
     return;
   }
-  await ctx.editMessageText(
-    t(lang, "status_active", {
-      plan: planName,
-      started: sub.startedAt.toISOString().slice(0, 10),
-      expires: sub.expiresAt.toISOString().slice(0, 16).replace("T", " "),
-    }),
-    { parse_mode: "HTML", reply_markup: back }
-  );
-});
 
+  let text = !sub.expiresAt
+    ? t(lang, "status_permanent", {
+        plan: planName,
+        started: sub.startedAt.toISOString().slice(0, 10),
+      })
+    : t(lang, "status_active", {
+        plan: planName,
+        started: sub.startedAt.toISOString().slice(0, 10),
+        expires: sub.expiresAt.toISOString().slice(0, 16).replace("T", " "),
+      });
+
+  const kb = new InlineKeyboard();
+  const expireUnix = Math.floor(Date.now() / 1000) + 600;
+
+  let mainInvite = "";
+  try {
+    const link = await ctx.api.createChatInviteLink(channelIdParsed, {
+      member_limit: 1,
+      expire_date: expireUnix,
+      name: `rejoin-${ctx.from.id}`.slice(0, 32),
+    });
+    mainInvite = link.invite_link;
+    kb.url("Masuk Channel VIP", mainInvite).row();
+  } catch (err) {
+    logger.warn({ err, userId: ctx.from.id }, "menu:status failed to create main invite link");
+  }
+
+  try {
+    const bLink = await ctx.api.createChatInviteLink(BONUS_CHANNEL_ID, {
+      member_limit: 1,
+      expire_date: expireUnix,
+      name: `rejoin-bonus-${ctx.from.id}`.slice(0, 32),
+    });
+    kb.url("Masuk Bonus Channel", bLink.invite_link).row();
+  } catch {
+    // Lewati jika bonus channel tidak berlaku atau bot kurang izin
+  }
+
+  if (!mainInvite) {
+    text += `\n\n<i>Link otomatis belum bisa dibuat - hubungi admin jika perlu invite manual.</i>`;
+  }
+  kb.text(t(lang, "btn_back"), "menu:main");
+
+  await ctx.editMessageText(text, { parse_mode: "HTML", reply_markup: kb });
+});
 bot.callbackQuery("menu:help", async (ctx) => {
   const lang = await getLang(ctx);
   await ctx.answerCallbackQuery();
@@ -1194,13 +1227,11 @@ export async function runExpiryCheck(): Promise<number> {
     count++;
     try {
       await bot.api.banChatMember(channelIdParsed, Number(sub.telegramId));
-      await bot.api.unbanChatMember(channelIdParsed, Number(sub.telegramId));
     } catch (err) {
       logger.error({ err, userId: sub.telegramId }, "Failed to kick expired user");
     }
     try {
       await bot.api.banChatMember(BONUS_CHANNEL_ID, Number(sub.telegramId));
-      await bot.api.unbanChatMember(BONUS_CHANNEL_ID, Number(sub.telegramId));
     } catch (err) {
       logger.warn({ err, userId: sub.telegramId }, "Bonus channel kick skipped (user may not be a member)");
     }
@@ -1295,6 +1326,11 @@ bot.command("adduser", async (ctx) => {
     const expireUnix = expiresAt
       ? Math.floor(expiresAt.getTime() / 1000)
       : Math.floor(Date.now() / 1000) + 86400 * 365 * 10;
+  try {
+    await bot.api.unbanChatMember(channelIdParsed, Number(telegramId));
+  } catch {
+    // Abaikan jika user tidak sedang di-ban atau bot kurang izin
+  }
     const link = await bot.api.createChatInviteLink(channelIdParsed, {
       member_limit: 1,
       expire_date: expireUnix,
@@ -1363,4 +1399,13 @@ bot.catch((err) => {
   logger.error({ err: e }, "Bot error");
 });
 
-export function getBotWebhookMiddleware() { return webhookCallback(bot, "express"); } export async function startBot() { const u = process.env["WEBHOOK_URL"]; runExpiryCheck().catch((e) => logger.error({ err: e }, "Initial expiry check failed")); setInterval(() => { runExpiryCheck().catch((e) => logger.error({ err: e }, "Expiry check failed")); }, 3600000); if (u) { bot.api.setWebhook(u, { allowed_updates: ["message", "callback_query"], secret_token: process.env["TELEGRAM_WEBHOOK_SECRET"] }).then(() => logger.info({ webhookUrl: u }, "Telegram bot webhook registered")).catch((err) => logger.error({ err }, "Failed to set webhook")); } else { bot.start({ allowed_updates: ["message", "callback_query"], onStart: (i) => logger.info({ username: i.username }, "Telegram bot started (polling)") }).catch((e) => logger.error({ err: e }, "Bot failed to start")); } }
+export function getBotWebhookMiddleware() { return webhookCallback(bot, "express"); } export async function startBot() {
+  if (!expiryPatrolStarted) {
+    expiryPatrolStarted = true;
+    setInterval(() => {
+      runExpiryPatrol().then((n) => {
+        if (n > 0) logger.info({ kicked: n }, "Expiry patrol completed");
+      }).catch((err) => logger.error({ err }, "Expiry patrol error"));
+    }, 5 * 60 * 1000);
+  }
+ const u = process.env["WEBHOOK_URL"]; runExpiryCheck().catch((e) => logger.error({ err: e }, "Initial expiry check failed")); setInterval(() => { runExpiryCheck().catch((e) => logger.error({ err: e }, "Expiry check failed")); }, 3600000); if (u) { bot.api.setWebhook(u, { allowed_updates: ["message", "callback_query"], secret_token: process.env["TELEGRAM_WEBHOOK_SECRET"] }).then(() => logger.info({ webhookUrl: u }, "Telegram bot webhook registered")).catch((err) => logger.error({ err }, "Failed to set webhook")); } else { bot.start({ allowed_updates: ["message", "callback_query"], onStart: (i) => logger.info({ username: i.username }, "Telegram bot started (polling)") }).catch((e) => logger.error({ err: e }, "Bot failed to start")); } }
