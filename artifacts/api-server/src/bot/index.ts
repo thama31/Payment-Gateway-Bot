@@ -42,6 +42,14 @@ const channelIdParsed: number | string = /^-?\d+$/.test(CHANNEL_ID)
   : CHANNEL_ID;
 
 const BONUS_CHANNEL_ID: number = -1003774836104;
+const REWARD_CHANNEL_ID: number = (() => {
+  const raw = process.env["REWARD_CHANNEL_ID"]?.trim();
+  if (!raw) return -1003133740960;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed !== 0 ? parsed : -1003133740960;
+})();
+const REWARD_MAX_USERS = 10;
+const REWARD_DURATION_HOURS = 24;
 
 function isBonusEligible(planKey: PlanKey): boolean {
   return planKey === "monthly" || planKey === "permanent";
@@ -1388,6 +1396,246 @@ bot.command("listusers", async (ctx) => {
   await ctx.reply(lines.join("\n"), { parse_mode: "HTML" });
 });
 
+// ?? Reward Channel (batas 10 user, 24 jam -> auto-ban permanen) ??????????????
+let rewardTablesReady = false;
+async function ensureRewardTables(): Promise<void> {
+  if (rewardTablesReady) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS reward_links (
+      id SERIAL PRIMARY KEY,
+      invite_link TEXT NOT NULL UNIQUE,
+      max_uses INTEGER NOT NULL DEFAULT 10,
+      used_count INTEGER NOT NULL DEFAULT 0,
+      revoked BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS reward_members (
+      id SERIAL PRIMARY KEY,
+      reward_link_id INTEGER REFERENCES reward_links(id) ON DELETE SET NULL,
+      telegram_id BIGINT NOT NULL,
+      joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      expires_at TIMESTAMPTZ NOT NULL,
+      banned BOOLEAN NOT NULL DEFAULT FALSE
+    );
+  `);
+  rewardTablesReady = true;
+}
+
+let rewardCheckRunning = false;
+async function checkRewardExpiries(): Promise<number> {
+  if (rewardCheckRunning) return 0;
+  rewardCheckRunning = true;
+  try {
+    await ensureRewardTables();
+    const due = await pool.query(
+      `SELECT id, telegram_id FROM reward_members
+       WHERE banned = FALSE AND expires_at <= NOW()
+       ORDER BY expires_at ASC
+       LIMIT 50`,
+    );
+    let count = 0;
+    for (const row of due.rows) {
+      const uid = Number(row.telegram_id);
+      try {
+        await bot.api.banChatMember(REWARD_CHANNEL_ID, uid);
+        await pool.query(
+          `UPDATE reward_members SET banned = TRUE WHERE id = $1`,
+          [row.id],
+        );
+        count++;
+        logger.info({ userId: uid, rewardChannelId: REWARD_CHANNEL_ID }, "Reward member expired and permanently banned");
+      } catch (err: any) {
+        const desc = String(err?.description ?? err?.message ?? "");
+        if (/USER_NOT_PARTICIPANT|PARTICIPANT_ID_INVALID|user not found/i.test(desc)) {
+          await pool.query(
+            `UPDATE reward_members SET banned = TRUE WHERE id = $1`,
+            [row.id],
+          );
+        } else {
+          logger.error({ err, userId: uid }, "Failed to ban expired reward member");
+        }
+      }
+    }
+    return count;
+  } finally {
+    rewardCheckRunning = false;
+  }
+}
+
+bot.command("reward", async (ctx) => {
+  if (!ctx.from || ctx.from.id !== ADMIN_ID) return;
+  await ensureRewardTables();
+
+  const sub = (ctx.match?.trim().split(/\s+/)[0] ?? "").toLowerCase();
+
+  if (sub === "status") {
+    const links = await pool.query(
+      `SELECT id, invite_link, used_count, max_uses, revoked, created_at
+       FROM reward_links ORDER BY id DESC LIMIT 5`,
+    );
+    const stats = await pool.query(
+      `SELECT
+         COUNT(*) FILTER (WHERE banned = FALSE) AS active_count,
+         COUNT(*) FILTER (WHERE banned = TRUE) AS banned_count
+       FROM reward_members`,
+    );
+    const s = stats.rows[0] ?? { active_count: 0, banned_count: 0 };
+    if (links.rows.length === 0) {
+      await ctx.reply(
+        `?? <b>Reward Status</b>\nBelum ada link reward dibuat.\n\nMember aktif: <b>${s.active_count}</b> | Di-ban: <b>${s.banned_count}</b>`,
+        { parse_mode: "HTML" },
+      );
+      return;
+    }
+    const lines = links.rows.map((r: any) => {
+      const st = r.revoked ? "?? Dicabut" : "?? Aktif";
+      return `#${r.id} ${st} (${r.used_count}/${r.max_uses})\n<code>${r.invite_link}</code>`;
+    });
+    await ctx.reply(
+      `?? <b>Reward Status</b>\nMember aktif: <b>${s.active_count}</b> | Di-ban: <b>${s.banned_count}</b>\n\n${lines.join("\n\n")}`,
+      { parse_mode: "HTML" },
+    );
+    return;
+  }
+
+  if (sub === "revoke") {
+    const active = await pool.query(
+      `SELECT id, invite_link FROM reward_links WHERE revoked = FALSE ORDER BY id DESC`,
+    );
+    if (active.rows.length === 0) {
+      await ctx.reply("?? Tidak ada link reward aktif yang perlu dicabut.");
+      return;
+    }
+    let revoked = 0;
+    for (const r of active.rows) {
+      try {
+        await bot.api.revokeChatInviteLink(REWARD_CHANNEL_ID, r.invite_link);
+        await pool.query(
+          `UPDATE reward_links SET revoked = TRUE WHERE id = $1`,
+          [r.id],
+        );
+        revoked++;
+      } catch (err: any) {
+        const desc = String(err?.description ?? err?.message ?? "");
+        if (/INVITE_HASH_EXPIRED|INVITE_REVOKED|revoked|expired/i.test(desc)) {
+          await pool.query(
+            `UPDATE reward_links SET revoked = TRUE WHERE id = $1`,
+            [r.id],
+          );
+          revoked++;
+        } else {
+          logger.error({ err, linkId: r.id }, "Failed to revoke reward link");
+        }
+      }
+    }
+    await ctx.reply(`? Link reward dicabut: <b>${revoked}/${active.rows.length}</b>`, { parse_mode: "HTML" });
+    return;
+  }
+
+  const label = `Reward ${REWARD_MAX_USERS}u ${new Date().toISOString().slice(5, 16).replace("T", " ")}`;
+  try {
+    const link = await bot.api.createChatInviteLink(REWARD_CHANNEL_ID, {
+      member_limit: REWARD_MAX_USERS,
+      name: label,
+    });
+    const inserted = await pool.query(
+      `INSERT INTO reward_links (invite_link, max_uses) VALUES ($1, $2) RETURNING id`,
+      [link.invite_link, REWARD_MAX_USERS],
+    );
+    await ctx.reply(
+      `?? <b>Link Reward Dibuat (#${inserted.rows[0].id})</b>\n\n` +
+        `?? ${link.invite_link}\n` +
+        `?? Kuota: <b>0/${REWARD_MAX_USERS}</b> user (auto-revoke saat penuh)\n` +
+        `? Durasi: <b>${REWARD_DURATION_HOURS} jam</b> (lalu auto-ban permanen)\n\n` +
+        `Cek status: <code>/reward status</code>\nCabut manual: <code>/reward revoke</code>`,
+      { parse_mode: "HTML" },
+    );
+  } catch (err: any) {
+    logger.error({ err, rewardChannelId: REWARD_CHANNEL_ID }, "Failed to create reward invite link");
+    await ctx.reply(`? Gagal membuat link reward: <code>${String(err?.description ?? err?.message ?? err)}</code>`, {
+      parse_mode: "HTML",
+    });
+  }
+});
+
+bot.on("chat_member", async (ctx) => {
+  const update = ctx.chatMember;
+  if (String(update.chat.id) !== String(REWARD_CHANNEL_ID)) return;
+
+  const oldStatus = update.old_chat_member.status;
+  const newStatus = update.new_chat_member.status;
+  const user = update.new_chat_member.user;
+  if (user.is_bot) return;
+
+  const wasOut = oldStatus === "left" || oldStatus === "kicked";
+  const isNowIn = newStatus === "member";
+  if (!wasOut || !isNowIn) return;
+
+  const linkUrl = update.invite_link?.invite_link;
+  if (!linkUrl) return;
+
+  try {
+    await ensureRewardTables();
+    const linkRes = await pool.query(
+      `SELECT id, max_uses, revoked FROM reward_links WHERE invite_link = $1`,
+      [linkUrl],
+    );
+    const linkRow = linkRes.rows[0];
+    if (!linkRow) return;
+
+    const userId = user.id;
+    const existing = await pool.query(
+      `SELECT id FROM reward_members WHERE reward_link_id = $1 AND telegram_id = $2 LIMIT 1`,
+      [linkRow.id, userId],
+    );
+    if (existing.rows.length > 0) return;
+
+    await pool.query(
+      `INSERT INTO reward_members (reward_link_id, telegram_id, joined_at, expires_at, banned)
+       VALUES ($1, $2, NOW(), NOW() + make_interval(hours => $3), FALSE)`,
+      [linkRow.id, userId, REWARD_DURATION_HOURS],
+    );
+
+    const upd = await pool.query(
+      `UPDATE reward_links
+       SET used_count = used_count + 1
+       WHERE id = $1
+       RETURNING used_count, max_uses, revoked`,
+      [linkRow.id],
+    );
+    const cur = upd.rows[0];
+    logger.info(
+      { userId, linkId: linkRow.id, used: cur.used_count, max: cur.max_uses },
+      "Reward member joined",
+    );
+
+    if (!cur.revoked && cur.used_count >= cur.max_uses) {
+      try {
+        await bot.api.revokeChatInviteLink(REWARD_CHANNEL_ID, linkUrl);
+      } catch (err) {
+        logger.warn({ err, linkId: linkRow.id }, "Reward revoke warning (may already be revoked)");
+      }
+      await pool.query(
+        `UPDATE reward_links SET revoked = TRUE WHERE id = $1`,
+        [linkRow.id],
+      );
+      try {
+        await bot.api.sendMessage(
+          ADMIN_ID,
+          `?? Link reward #${linkRow.id} sudah penuh (<b>${cur.used_count}/${cur.max_uses}</b>) dan otomatis dicabut.`,
+          { parse_mode: "HTML" },
+        );
+      } catch (err) {
+        logger.error({ err }, "Failed to notify admin about full reward link");
+      }
+    }
+  } catch (err) {
+    logger.error({ err }, "Error handling reward chat_member update");
+  }
+});
+
 bot.catch((err) => {
   const e = err.error as any;
   // Abaikan error "message is not modified" — terjadi saat user klik tombol yang sama berulang
@@ -1400,12 +1648,4 @@ bot.catch((err) => {
 });
 
 export function getBotWebhookMiddleware() { return webhookCallback(bot, "express"); } export async function startBot() {
-  if (!expiryPatrolStarted) {
-    expiryPatrolStarted = true;
-    setInterval(() => {
-      runExpiryPatrol().then((n) => {
-        if (n > 0) logger.info({ kicked: n }, "Expiry patrol completed");
-      }).catch((err) => logger.error({ err }, "Expiry patrol error"));
-    }, 5 * 60 * 1000);
-  }
- const u = process.env["WEBHOOK_URL"]; runExpiryCheck().catch((e) => logger.error({ err: e }, "Initial expiry check failed")); setInterval(() => { runExpiryCheck().catch((e) => logger.error({ err: e }, "Expiry check failed")); }, 3600000); if (u) { bot.api.setWebhook(u, { allowed_updates: ["message", "callback_query"], secret_token: process.env["TELEGRAM_WEBHOOK_SECRET"] }).then(() => logger.info({ webhookUrl: u }, "Telegram bot webhook registered")).catch((err) => logger.error({ err }, "Failed to set webhook")); } else { bot.start({ allowed_updates: ["message", "callback_query"], onStart: (i) => logger.info({ username: i.username }, "Telegram bot started (polling)") }).catch((e) => logger.error({ err: e }, "Bot failed to start")); } }
+ const u = process.env["WEBHOOK_URL"]; runExpiryCheck().catch((e) => logger.error({ err: e }, "Initial expiry check failed")); checkRewardExpiries().catch((e) => logger.error({ err: e }, "Initial reward expiry check failed")); setInterval(() => { checkRewardExpiries().catch((e) => logger.error({ err: e }, "Reward expiry check failed")); }, 5 * 60 * 1000); setInterval(() => { runExpiryCheck().catch((e) => logger.error({ err: e }, "Expiry check failed")); }, 3600000); if (u) { bot.api.setWebhook(u, { allowed_updates: ["message", "callback_query", "chat_member"], secret_token: process.env["TELEGRAM_WEBHOOK_SECRET"] }).then(() => logger.info({ webhookUrl: u }, "Telegram bot webhook registered")).catch((err) => logger.error({ err }, "Failed to set webhook")); } else { bot.start({ allowed_updates: ["message", "callback_query", "chat_member"], onStart: (i) => logger.info({ username: i.username }, "Telegram bot started (polling)") }).catch((e) => logger.error({ err: e }, "Bot failed to start")); } }
