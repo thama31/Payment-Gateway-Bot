@@ -1484,17 +1484,17 @@ bot.command("reward", async (ctx) => {
     const s = stats.rows[0] ?? { active_count: 0, banned_count: 0 };
     if (links.rows.length === 0) {
       await ctx.reply(
-        `?? <b>Reward Status</b>\nBelum ada link reward dibuat.\n\nMember aktif: <b>${s.active_count}</b> | Di-ban: <b>${s.banned_count}</b>`,
+        `🎁 <b>Reward Status</b>\nBelum ada link reward dibuat.\n\nMember aktif: <b>${s.active_count}</b> | Di-ban: <b>${s.banned_count}</b>`,
         { parse_mode: "HTML" },
       );
       return;
     }
     const lines = links.rows.map((r: any) => {
-      const st = r.revoked ? "?? Dicabut" : "?? Aktif";
+      const st = r.revoked ? "🔴 Dicabut" : "🟢 Aktif";
       return `#${r.id} ${st} (${r.used_count}/${r.max_uses})\n<code>${r.invite_link}</code>`;
     });
     await ctx.reply(
-      `?? <b>Reward Status</b>\nMember aktif: <b>${s.active_count}</b> | Di-ban: <b>${s.banned_count}</b>\n\n${lines.join("\n\n")}`,
+      `🎁 <b>Reward Status</b>\nMember aktif: <b>${s.active_count}</b> | Di-ban: <b>${s.banned_count}</b>\n\n${lines.join("\n\n")}`,
       { parse_mode: "HTML" },
     );
     return;
@@ -1505,7 +1505,7 @@ bot.command("reward", async (ctx) => {
       `SELECT id, invite_link FROM reward_links WHERE revoked = FALSE ORDER BY id DESC`,
     );
     if (active.rows.length === 0) {
-      await ctx.reply("?? Tidak ada link reward aktif yang perlu dicabut.");
+      await ctx.reply("ℹ️ Tidak ada link reward aktif yang perlu dicabut.");
       return;
     }
     let revoked = 0;
@@ -1530,7 +1530,7 @@ bot.command("reward", async (ctx) => {
         }
       }
     }
-    await ctx.reply(`? Link reward dicabut: <b>${revoked}/${active.rows.length}</b>`, { parse_mode: "HTML" });
+    await ctx.reply(`✅ Link reward dicabut: <b>${revoked}/${active.rows.length}</b>`, { parse_mode: "HTML" });
     return;
   }
 
@@ -1545,16 +1545,16 @@ bot.command("reward", async (ctx) => {
       [link.invite_link, REWARD_MAX_USERS],
     );
     await ctx.reply(
-      `?? <b>Link Reward Dibuat (#${inserted.rows[0].id})</b>\n\n` +
-        `?? ${link.invite_link}\n` +
-        `?? Kuota: <b>0/${REWARD_MAX_USERS}</b> user (auto-revoke saat penuh)\n` +
-        `? Durasi: <b>${REWARD_DURATION_HOURS} jam</b> (lalu auto-ban permanen)\n\n` +
+      `🎁 <b>Link Reward Dibuat (#${inserted.rows[0].id})</b>\n\n` +
+        `🔗 ${link.invite_link}\n` +
+        `👥 Kuota: <b>0/${REWARD_MAX_USERS}</b> user (auto-revoke saat penuh)\n` +
+        `⏳ Durasi: <b>${REWARD_DURATION_HOURS} jam</b> (lalu auto-ban permanen)\n\n` +
         `Cek status: <code>/reward status</code>\nCabut manual: <code>/reward revoke</code>`,
       { parse_mode: "HTML" },
     );
   } catch (err: any) {
     logger.error({ err, rewardChannelId: REWARD_CHANNEL_ID }, "Failed to create reward invite link");
-    await ctx.reply(`? Gagal membuat link reward: <code>${String(err?.description ?? err?.message ?? err)}</code>`, {
+    await ctx.reply(`❌ Gagal membuat link reward: <code>${String(err?.description ?? err?.message ?? err)}</code>`, {
       parse_mode: "HTML",
     });
   }
@@ -1624,7 +1624,7 @@ bot.on("chat_member", async (ctx) => {
       try {
         await bot.api.sendMessage(
           ADMIN_ID,
-          `?? Link reward #${linkRow.id} sudah penuh (<b>${cur.used_count}/${cur.max_uses}</b>) dan otomatis dicabut.`,
+          `🎁 Link reward #${linkRow.id} sudah penuh (<b>${cur.used_count}/${cur.max_uses}</b>) dan otomatis dicabut.`,
           { parse_mode: "HTML" },
         );
       } catch (err) {
