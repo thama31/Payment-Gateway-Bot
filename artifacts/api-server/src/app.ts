@@ -73,4 +73,17 @@ app.get("/healthz", (_req, res) => {
   res.json({ status: "ok" });
 });
 
-app.post("/telegram-webhook", (req, res, next) => { const s = process.env["TELEGRAM_WEBHOOK_SECRET"]; if (s && req.headers["x-telegram-bot-api-secret-token"] !== s) { res.status(401).json({ error: "Unauthorized" }); return; } return getBotWebhookMiddleware()(req, res, next); }); export default app;
+let cachedBotWebhookMiddleware: ReturnType<typeof getBotWebhookMiddleware> | null = null;
+app.post("/telegram-webhook", (req, res, next) => {
+  const s = process.env["TELEGRAM_WEBHOOK_SECRET"];
+  if (s && req.headers["x-telegram-bot-api-secret-token"] !== s) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+  if (!cachedBotWebhookMiddleware) {
+    cachedBotWebhookMiddleware = getBotWebhookMiddleware();
+  }
+  return cachedBotWebhookMiddleware(req, res, next);
+});
+
+export default app;

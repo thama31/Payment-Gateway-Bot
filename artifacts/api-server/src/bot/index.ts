@@ -1647,5 +1647,5 @@ bot.catch((err) => {
   logger.error({ err: e }, "Bot error");
 });
 
-export function getBotWebhookMiddleware() { return webhookCallback(bot, "express"); } export async function startBot() {
+export function getBotWebhookMiddleware() { return webhookCallback(bot, "express", "return", 25000); } export async function startBot() {
  const u = process.env["WEBHOOK_URL"]; runExpiryCheck().catch((e) => logger.error({ err: e }, "Initial expiry check failed")); checkRewardExpiries().catch((e) => logger.error({ err: e }, "Initial reward expiry check failed")); setInterval(() => { checkRewardExpiries().catch((e) => logger.error({ err: e }, "Reward expiry check failed")); }, 5 * 60 * 1000); setInterval(() => { runExpiryCheck().catch((e) => logger.error({ err: e }, "Expiry check failed")); }, 3600000); if (u) { bot.api.setWebhook(u, { allowed_updates: ["message", "callback_query", "chat_member"], secret_token: process.env["TELEGRAM_WEBHOOK_SECRET"] }).then(() => logger.info({ webhookUrl: u }, "Telegram bot webhook registered")).catch((err) => logger.error({ err }, "Failed to set webhook")); } else { bot.start({ allowed_updates: ["message", "callback_query", "chat_member"], onStart: (i) => logger.info({ username: i.username }, "Telegram bot started (polling)") }).catch((e) => logger.error({ err: e }, "Bot failed to start")); } }
